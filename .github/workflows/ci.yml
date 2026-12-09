@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test Python ${{ matrix.python-version }} & POSIX Shell
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.8", "3.10", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run zero-secret collector test suite
+        run: python3 tests/test_collector.py
+
+      - name: Check POSIX shell syntax
+        run: sh -n collectors/titanward-assess-legacy.sh
+
+      - name: Smoke-test Python CLI, SARIF, CycloneDX 1.6 CBOM & Fix Diffs
+        run: |
+          python3 collectors/titanward-assess-modern.py --project . --scan-code --anonymize -o /tmp/posture.json
+          python3 collectors/titanward-assess-modern.py --project . --scan-code --anonymize --emit-cbom -o /tmp/cbom.cdx.json
+          python3 collectors/titanward-assess-modern.py --project . --scan-code --anonymize --emit-sarif -o /tmp/results.sarif
+          python3 collectors/titanward-fix-diffs.py --posture /tmp/posture.json --domain example.eu --format markdown -o /tmp/fixes.md
+
+  shellcheck:
+    name: ShellCheck POSIX Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck on legacy POSIX collector & release script
+        run: |
+          shellcheck -s sh collectors/titanward-assess-legacy.sh scripts/release-checksums.sh

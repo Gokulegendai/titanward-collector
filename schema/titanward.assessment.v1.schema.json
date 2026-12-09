@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://titanward.eu/schemas/titanward.assessment.v1.schema.json",
+  "title": "Titanward Zero-Secret Local Assessment Payload (v1)",
+  "description": "Strict zero-secret, read-only local posture and post-quantum readiness output emitted by Titanward offline collectors.",
+  "type": "object",
+  "required": [
+    "schema",
+    "collector",
+    "collected_at",
+    "profile",
+    "zero_secret_proof",
+    "secret_files_opened",
+    "os",
+    "crypto_tooling",
+    "sshd",
+    "project"
+  ],
+  "properties": {
+    "schema": {
+      "const": "titanward.assessment.v1"
+    },
+    "collector": {
+      "type": "object",
+      "required": ["name", "version", "mode", "network_calls_made"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "mode": { "const": "offline_read_only" },
+        "network_calls_made": { "const": 0 }
+      }
+    },
+    "collected_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "profile": {
+      "type": "string",
+      "enum": ["EU-Hybrid", "NIST-Commercial", "CNSA-2.0"]
+    },
+    "secret_files_opened": {
+      "const": 0
+    },
+    "zero_secret_proof": {
+      "type": "object",
+      "required": ["retained", "secret_files_opened", "secret_files_skipped", "manifests_inspected"],
+      "properties": {
+        "retained": { "const": false },
+        "secret_files_opened": { "const": 0 },
+        "secret_files_skipped": { "type": "integer", "minimum": 0 },
+        "manifests_inspected": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "os": {
+      "type": "object",
+      "required": ["host_identifier", "anonymized", "system", "release", "machine"],
+      "properties": {
+        "host_identifier": { "type": "string" },
+        "anonymized": { "type": "boolean" },
+        "system": { "type": "string" },
+        "release": { "type": "string" },
+        "machine": { "type": "string" },
+        "python_version": { "type": ["string", "null"] },
+        "distro_id": { "type": ["string", "null"] },
+        "distro_version": { "type": ["string", "null"] },
+        "eol_date": { "type": ["string", "null"] },
+        "eol_status": { "type": "string" }
+      }
+    },
+    "crypto_tooling": {
+      "type": "object",
+      "required": ["openssl_hybrid_mlkem_ready", "openssh_pqc_ready"],
+      "properties": {
+        "openssl_version": { "type": ["string", "null"] },
+        "openssl_pqc_kems_detected": { "type": "array", "items": { "type": "string" } },
+        "openssl_hybrid_mlkem_ready": { "type": "boolean" },
+        "openssh_version": { "type": ["string", "null"] },
+        "openssh_pqc_kex_supported": { "type": "array", "items": { "type": "string" } },
+        "openssh_pqc_ready": { "type": "boolean" }
+      }
+    },
+    "sshd": {
+      "type": "object",
+      "required": ["readable", "files_checked", "directives"],
+      "properties": {
+        "readable": { "type": "boolean" },
+        "files_checked": { "type": "integer", "minimum": 0 },
+        "directives": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": ["scanned"],
+      "properties": {
+        "scanned": { "type": "boolean" },
+        "manifests_found": { "type": "array", "items": { "type": "string" } },
+        "dependency_count": { "type": "integer", "minimum": 0 },
+        "crypto_dependencies": { "type": "array", "items": { "type": "string" } },
+        "dockerfiles": { "type": "array" },
+        "env_template_key_names": { "type": "array", "items": { "type": "string" } },
+        "dependencies_sample": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

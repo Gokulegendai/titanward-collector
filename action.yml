@@ -1,0 +1,132 @@
+name: "Titanward Zero-Secret PQC & Posture Gate"
+description: "Run offline zero-secret posture checks, local weak-crypto detection, CycloneDX 1.6 CBOM generation, and SARIF 2.1.0 output with zero network calls."
+author: "Very - Fast Ltd. (Titanward)"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  project_path:
+    description: "Relative path inside the workspace to scan (no symlinks or parent traversal)."
+    required: false
+    default: "."
+  profile:
+    description: "Target compliance/PQC profile: EU-Hybrid, NIST-Commercial, or CNSA-2.0."
+    required: false
+    default: "EU-Hybrid"
+  scan_code:
+    description: "Enable local static weak-crypto API scan (MD5/SHA-1/DES/ECB/legacy TLS/RSA)."
+    required: false
+    default: "true"
+  fail_on_error_findings:
+    description: "Fail the CI job if any SARIF finding has level 'error' (true or false)."
+    required: false
+    default: "false"
+  sarif_output:
+    description: "Output path for SARIF 2.1.0 report."
+    required: false
+    default: "titanward-results.sarif"
+  cbom_output:
+    description: "Output path for CycloneDX 1.6 CBOM JSON."
+    required: false
+    default: "titanward-cbom.cdx.json"
+
+outputs:
+  sarif_file:
+    description: "Path to the generated SARIF 2.1.0 report."
+    value: ${{ steps.run_collector.outputs.sarif_file }}
+  cbom_file:
+    description: "Path to the generated CycloneDX 1.6 CBOM JSON."
+    value: ${{ steps.run_collector.outputs.cbom_file }}
+  error_count:
+    description: "Number of SARIF error-level findings detected."
+    value: ${{ steps.run_collector.outputs.error_count }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Titanward Zero-Secret Collector (Offline)
+      id: run_collector
+      shell: bash
+      env:
+        # SECURITY: Pass all inputs via env vars — NEVER interpolate ${{ inputs.* }} directly in shell!
+        TW_ACTION_PATH: ${{ github.action_path }}
+        TW_PROJECT_PATH: ${{ inputs.project_path }}
+        TW_PROFILE: ${{ inputs.profile }}
+        TW_SCAN_CODE: ${{ inputs.scan_code }}
+        TW_FAIL_ON_ERROR: ${{ inputs.fail_on_error_findings }}
+        TW_SARIF_OUT: ${{ inputs.sarif_output }}
+        TW_CBOM_OUT: ${{ inputs.cbom_output }}
+      run: |
+        set -euo pipefail
+
+        # Strictly validate profile enum
+        case "$TW_PROFILE" in
+          EU-Hybrid|NIST-Commercial|CNSA-2.0) ;;
+          *) echo "::error::Invalid profile '$TW_PROFILE'" >&2; exit 2 ;;
+        esac
+
+        # Block path traversal outside workspace
+        python3 - <<'PY'
+        import os, pathlib, sys
+        ws = pathlib.Path(os.getcwd()).resolve()
+        target = (ws / os.environ["TW_PROJECT_PATH"]).resolve()
+        try:
+            target.relative_to(ws)
+        except ValueError:
+            sys.stderr.write("ERROR: project_path escapes workspace boundary.\n")
+            sys.exit(2)
+        for key in ("TW_SARIF_OUT", "TW_CBOM_OUT"):
+            outp = (ws / os.environ[key]).resolve()
+            try:
+                outp.relative_to(ws)
+            except ValueError:
+                sys.stderr.write(f"ERROR: {key} escapes workspace boundary.\n")
+                sys.exit(2)
+        PY
+
+        EXTRA_ARGS=()
+        if [ "$TW_SCAN_CODE" = "true" ]; then
+          EXTRA_ARGS+=(--scan-code)
+        fi
+
+        COLLECTOR="$TW_ACTION_PATH/collectors/titanward-assess-modern.py"
+
+        python3 "$COLLECTOR" \
+          --project "$TW_PROJECT_PATH" \
+          --profile "$TW_PROFILE" \
+          --anonymize \
+          "${EXTRA_ARGS[@]}" \
+          --emit-sarif \
+          -o "$TW_SARIF_OUT"
+
+        python3 "$COLLECTOR" \
+          --project "$TW_PROJECT_PATH" \
+          --profile "$TW_PROFILE" \
+          --anonymize \
+          "${EXTRA_ARGS[@]}" \
+          --emit-cbom \
+          -o "$TW_CBOM_OUT"
+
+        ERROR_COUNT="$(python3 - <<'PY'
+        import json, os
+        sarif = json.load(open(os.environ["TW_SARIF_OUT"], encoding="utf-8"))
+        errs = sum(
+            1 for r in sarif["runs"][0]["results"]
+            if r.get("level") == "error"
+        )
+        print(errs)
+        PY
+        )"
+
+        {
+          echo "sarif_file=$TW_SARIF_OUT"
+          echo "cbom_file=$TW_CBOM_OUT"
+          echo "error_count=$ERROR_COUNT"
+        } >> "$GITHUB_OUTPUT"
+
+        echo "Titanward Zero-Secret Gate complete: $ERROR_COUNT error-level findings."
+        if [ "$TW_FAIL_ON_ERROR" = "true" ] && [ "$ERROR_COUNT" -gt 0 ]; then
+          echo "::error::Titanward detected $ERROR_COUNT error-level crypto/posture findings."
+          exit 1
+        fi
