@@ -168,13 +168,13 @@ class TestZeroSecretCollector(unittest.TestCase):
 
     def test_static_weak_crypto_scan_and_sarif_no_source_leak(self) -> None:
         """Prove --scan-code detects weak crypto, skips comments, never leaks source lines, and emits valid SARIF 2.1.0."""
-        secret_inline = "INLINE_PROPRIETARY_LOGIC_XYZ987"
+        proprietary_marker = "INLINE_PROPRIETARY_LOGIC_XYZ987"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "crypto_legacy.py").write_text(
                 "\n".join([
                     "# hashlib.md5(b'comment should be ignored')",
-                    f'digest = hashlib.md5(b"{secret_inline}").hexdigest()',
+                    f'digest = hashlib.md5(b"{proprietary_marker}").hexdigest()',
                     "mode = AES.MODE_ECB",
                     "ctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)",
                     "priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)",
@@ -191,7 +191,7 @@ class TestZeroSecretCollector(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc_sarif.returncode, 0, proc_sarif.stderr)
-            self.assertNotIn(secret_inline, proc_sarif.stdout)
+            self.assertNotIn(proprietary_marker, proc_sarif.stdout)
             sarif = json.loads(proc_sarif.stdout)
             self.assertEqual(sarif["version"], "2.1.0")
             rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
@@ -207,7 +207,7 @@ class TestZeroSecretCollector(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc_cbom.returncode, 0, proc_cbom.stderr)
-            self.assertNotIn(secret_inline, proc_cbom.stdout)
+            self.assertNotIn(proprietary_marker, proc_cbom.stdout)
             cbom = json.loads(proc_cbom.stdout)
             comp_names = {c["name"] for c in cbom["components"]}
             self.assertIn("MD5", comp_names)

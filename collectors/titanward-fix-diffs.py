@@ -439,9 +439,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.format == "markdown"
             else json.dumps(bundle, indent=2, sort_keys=True)
         )
-        hit = scan_output_secrets(rendered)
-        if hit is not None:
-            sys.stderr.write(f"ERROR: FAIL-CLOSED secret_detected ({hit}).\n")
+        if scan_output_secrets(rendered) is not None:
+            sys.stderr.write("ERROR: FAIL-CLOSED secret_detected. Output aborted; zero data written.\n")
             return EXIT_SECRET_DETECTED
     except Exception as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
