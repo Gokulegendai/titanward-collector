@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import sys
@@ -26,6 +27,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 TOOL_NAME = "titanward-fix-diffs"
 TOOL_VERSION = "1.0.0"
 EXIT_SECRET_DETECTED = 42
+MAX_POSTURE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling on input posture JSON
 
 # Strict RFC-1035/1123 public domain allowlist (ASCII lowercase only; no whitespace/metachars)
 DOMAIN_RE = re.compile(
@@ -406,7 +408,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         posture_obj: Optional[Dict[str, Any]] = None
         if args.posture is not None:
-            raw_posture = args.posture.read_text(encoding="utf-8")
+            if args.posture.is_symlink() or not args.posture.is_file():
+                raise ValueError(f"Refusing non-regular or symbolic-link posture file: {args.posture}")
+            rflags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            rfd = os.open(str(args.posture), rflags)
+            try:
+                rfh = os.fdopen(rfd, "rb")
+            except Exception:
+                os.close(rfd)
+                raise
+            with rfh:
+                raw_bytes = rfh.read(MAX_POSTURE_BYTES + 1)
+            if len(raw_bytes) > MAX_POSTURE_BYTES:
+                raise ValueError(f"Input posture file exceeds {MAX_POSTURE_BYTES}-byte safety limit.")
+            raw_posture = raw_bytes.decode("utf-8", errors="replace")
             if scan_output_secrets(raw_posture):
                 sys.stderr.write("ERROR: FAIL-CLOSED secret_detected in input posture file.\n")
                 return EXIT_SECRET_DETECTED
@@ -433,7 +448,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     if args.output is not None:
-        args.output.write_text(rendered + "\n", encoding="utf-8")
+        if args.output.is_symlink():
+            sys.stderr.write(f"ERROR: Refusing to write through symbolic link: {args.output}\n")
+            return 1
+        wflags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            wfd = os.open(str(args.output), wflags, 0o600)
+            try:
+                wfh = os.fdopen(wfd, "w", encoding="utf-8")
+            except Exception:
+                os.close(wfd)
+                raise
+            with wfh:
+                wfh.write(rendered + "\n")
+        except OSError as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 1
     else:
         sys.stdout.write(rendered + "\n")
     return 0

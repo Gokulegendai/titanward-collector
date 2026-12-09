@@ -60,7 +60,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 json_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n\r\t' '   '
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\000-\037' ' '
 }
 
 hash_string_12() {
@@ -200,12 +200,17 @@ EOF
 )"
 
 # Fail-closed secret screen before emitting anything
-if printf '%s\n' "$PAYLOAD" | grep -Eq 'BEGIN [A-Z0-9 ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sk_live_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ'; then
+if printf '%s\n' "$PAYLOAD" | grep -Eq 'BEGIN [A-Z0-9 ]*PRIVATE KEY|(AKIA|ASIA)[0-9A-Z]{16}|(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(sk|rk)_live_[A-Za-z0-9]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ|://[^:@[:space:]]+:[^@[:space:]]+@'; then
   echo "ERROR: FAIL-CLOSED secret_detected. Output aborted; zero data written." >&2
   exit 42
 fi
 
 if [ -n "$OUTPUT_FILE" ]; then
+  if [ -L "$OUTPUT_FILE" ]; then
+    echo "ERROR: refusing to write through symbolic link: $OUTPUT_FILE" >&2
+    exit 1
+  fi
+  umask 077
   printf '%s\n' "$PAYLOAD" > "$OUTPUT_FILE"
 else
   printf '%s\n' "$PAYLOAD"

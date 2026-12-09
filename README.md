@@ -5,6 +5,8 @@ Offline, unprivileged, read-only posture & post-quantum cryptography (PQC) toolk
 > **Auditable by inspection:** Zero third-party dependencies. Zero network imports. Zero secret files opened (`"secret_files_opened": 0`). Fail-closed exit code `42` (`secret_detected`) if any forbidden secret pattern ever appears in serialized output.
 
 <!-- Uncomment OpenSSF Best Practices badge once registered at https://www.bestpractices.dev/en/projects/new -->
+[![CI](https://github.com/Gokulegendai/titanward-collector/actions/workflows/ci.yml/badge.svg)](https://github.com/Gokulegendai/titanward-collector/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Gokulegendai/titanward-collector/actions/workflows/codeql.yml/badge.svg)](https://github.com/Gokulegendai/titanward-collector/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Gokulegendai/titanward-collector/badge)](https://scorecard.dev/viewer/?uri=github.com/Gokulegendai/titanward-collector)
 
 ---
@@ -91,7 +93,7 @@ Because this collector makes **zero outbound network calls**, you inspect `postu
 ```sh
 curl -sS -X POST https://titanward.eu/api/v1/assess-preview \
   -H "Content-Type: application/json" \
-  -d "$(python3 -c 'import json; print(json.dumps({"format":"collector_json","profile":"EU-Hybrid","payload":open("posture.json").read()}))')"
+  -d "$(python3 -c 'import json; print(json.dumps({"documents":[{"name":"posture.json","content":open("posture.json",encoding="utf-8").read()}]}))')"
 ```
 
 ### Via Model Context Protocol (MCP) in Claude Code / AI Agents
@@ -120,8 +122,14 @@ If a secret pattern (`BEGIN PRIVATE KEY`, AWS `AKIA`, GitHub `ghp_`, Stripe `sk_
 Verify downloaded collectors against release checksums before running:
 
 ```sh
-sh scripts/release-checksums.sh
+# Linux / CI
+sha256sum -c SHA256SUMS
+
+# macOS / BSD
+shasum -a 256 -c SHA256SUMS
 ```
+
+Maintainers regenerate `SHA256SUMS` on release with `sh scripts/release-checksums.sh`. For the independent out-of-band hash mirror of Titanward's GPG & OpenSSH-signed production collectors published at `https://titanward.eu/collectors/`, see [`SIGNED-V1.3.5-SHA256SUMS.txt`](SIGNED-V1.3.5-SHA256SUMS.txt).
 
 ---
 

@@ -2,6 +2,16 @@
 
 All notable changes to `titanward-collector` are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-09
+
+### Security & Hardening
+- Enforce `FORBIDDEN_DIR_NAMES` before `ALLOWED_ENV_TEMPLATES` in `titanward-assess-modern.py` so `.env.example` inside `.ssh/` or `secrets/` is never opened.
+- Eliminate file-open TOCTOU symlink races via `O_NOFOLLOW` on reads and outputs across `titanward-assess-modern.py`, `titanward-fix-diffs.py`, and `titanward-assess-legacy.sh` (plus 2 MiB ceiling on `--posture`).
+- Check the final `USER` directive in `Dockerfile` parsing so switching back to `USER root` is accurately flagged.
+- Expand POSIX legacy collector secret guard patterns and control-character JSON escaping.
+- Add SHA-pinned GitHub CodeQL Python SAST workflow (`.github/workflows/codeql.yml`) and 4 new security regression tests (16 tests total).
+- Fix README `/api/v1/assess-preview` request schema (`{"documents":[...]}`) and checksum verification command (`sha256sum -c SHA256SUMS`).
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

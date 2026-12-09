@@ -313,6 +313,64 @@ class TestZeroSecretCollector(unittest.TestCase):
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         self.assertEqual(schema["properties"]["schema"]["const"], "titanward.assessment.v1")
 
+    def test_env_example_inside_forbidden_dir_never_opened(self) -> None:
+        """Even .env.example inside .ssh/ or secrets/ must be refused before open()."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for forbidden in (".ssh", "secrets"):
+                d = root / forbidden
+                d.mkdir()
+                (d / ".env.example").write_text("SECRET_INSIDE_FORBIDDEN_DIR=1\n", encoding="utf-8")
+                self.assertTrue(self.mod.is_forbidden_path(d / ".env.example"))
+            assessment = self.mod.collect_assessment(project_path=root, anonymize=True)
+            self.assertEqual(assessment["project"]["env_template_key_names"], [])
+            self.assertEqual(assessment["secret_files_opened"], 0)
+
+    def test_dockerfile_final_user_root_flagged_not_nonroot(self) -> None:
+        """A Dockerfile switching back to USER root at the end must NOT be marked non-root."""
+        df = "FROM python:3.12-slim\nUSER appuser\nUSER root\n"
+        parsed = self.mod.parse_dockerfile_safe(df)
+        self.assertFalse(parsed["runs_as_non_root_declared"])
+        df_ok = "FROM python:3.12-slim\nUSER root\nUSER 10001:10001\n"
+        self.assertTrue(self.mod.parse_dockerfile_safe(df_ok)["runs_as_non_root_declared"])
+
+    def test_symlink_output_refused_across_all_collectors(self) -> None:
+        """All three collectors must refuse writing output through a symbolic link."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            victim = root / "victim.txt"
+            victim.write_text("UNTOUCHED\n", encoding="utf-8")
+            link = root / "out-link.json"
+            link.symlink_to(victim)
+
+            rc_modern = self.mod.main(["--anonymize", "-o", str(link)])
+            self.assertNotEqual(rc_modern, 0)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "UNTOUCHED\n")
+
+            rc_fix = self.fix_mod.main(["--domain", "example.eu", "-o", str(link)])
+            self.assertNotEqual(rc_fix, 0)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "UNTOUCHED\n")
+
+            proc_legacy = subprocess.run(
+                ["/bin/sh", str(LEGACY_SH_PATH), "--anonymize", "-o", str(link)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_legacy.returncode, 0)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "UNTOUCHED\n")
+
+    def test_fix_diffs_rejects_symlink_posture_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real.json"
+            real.write_text("{}", encoding="utf-8")
+            link = root / "posture-link.json"
+            link.symlink_to(real)
+            rc = self.fix_mod.main(["--posture", str(link), "--domain", "example.eu"])
+            self.assertNotEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

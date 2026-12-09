@@ -110,7 +110,8 @@ runs:
 
         ERROR_COUNT="$(python3 - <<'PY'
         import json, os
-        sarif = json.load(open(os.environ["TW_SARIF_OUT"], encoding="utf-8"))
+        with open(os.environ["TW_SARIF_OUT"], encoding="utf-8") as fh:
+            sarif = json.load(fh)
         errs = sum(
             1 for r in sarif["runs"][0]["results"]
             if r.get("level") == "error"

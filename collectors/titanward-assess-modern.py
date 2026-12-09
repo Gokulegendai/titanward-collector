@@ -256,13 +256,13 @@ class CollectionState:
 
 def is_forbidden_path(path: Path) -> bool:
     """Return True if a path MUST NEVER be opened under zero-secret rules."""
-    name = path.name
-    if name in ALLOWED_ENV_TEMPLATES:
-        return False
-
     for part in path.parts[:-1]:
         if part in FORBIDDEN_DIR_NAMES:
             return True
+
+    name = path.name
+    if name in ALLOWED_ENV_TEMPLATES:
+        return False
 
     suffix = path.suffix.lower()
     if suffix in FORBIDDEN_EXTENSIONS:
@@ -273,6 +273,21 @@ def is_forbidden_path(path: Path) -> bool:
             return True
 
     return False
+
+
+def safe_write_text_nofollow(path: Path, content: str) -> None:
+    """Write output file refusing symbolic links (blocks symlink clobber attacks)."""
+    if path.is_symlink():
+        raise ValueError(f"Refusing to write through symbolic link: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        fh.write(content)
 
 
 def safe_read_text(
@@ -297,7 +312,9 @@ def safe_read_text(
             state.secret_files_skipped += 1
             return None
     try:
-        with path.open("rb") as fh:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(path), flags)
+        with os.fdopen(fd, "rb") as fh:
             raw = fh.read(max_bytes)
         return raw.decode("utf-8", errors="replace")
     except OSError:
@@ -344,7 +361,9 @@ def collect_os_info(anonymize: bool) -> Dict[str, Any]:
     if os_release.is_file():
         try:
             kv: Dict[str, str] = {}
-            for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+            with os_release.open("rb") as fh:
+                os_rel_text = fh.read(16384).decode("utf-8", errors="replace")
+            for line in os_rel_text.splitlines():
                 if "=" in line and not line.startswith("#"):
                     k, v = line.split("=", 1)
                     kv[k.strip()] = v.strip().strip('"').strip("'")
@@ -613,7 +632,7 @@ def parse_dockerfile_safe(text: str) -> Dict[str, Any]:
     return {
         "base_images": base_images[:10],
         "users": users[:10],
-        "runs_as_non_root_declared": any(u.lower() not in ("root", "0", "0:0") for u in users),
+        "runs_as_non_root_declared": bool(users) and users[-1].lower() not in ("root", "0", "0:0"),
     }
 
 
@@ -1138,7 +1157,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     if args.output is not None:
-        args.output.write_text(serialized + "\n", encoding="utf-8")
+        try:
+            safe_write_text_nofollow(args.output, serialized + "\n")
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 1
     else:
         sys.stdout.write(serialized + "\n")
     return 0
