@@ -2,7 +2,7 @@
 # Generate deterministic SHA256SUMS for Titanward collectors and schema.
 set -eu
 
-REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
 sha256_file() {
