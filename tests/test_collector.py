@@ -273,18 +273,50 @@ class TestZeroSecretCollector(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"Failed to reject malicious email: {bad_em!r}"):
                 self.fix_mod.validate_email(bad_em)
 
-        # Valid generation across all 5 targets
+        # Valid generation across all 9 targets
         bundle = self.fix_mod.generate_fix_bundle(
             domain="app.nordpeak.eu",
             dmarc_email="security@nordpeak.eu",
-            targets=["nginx", "caddy", "openssh", "dns-email", "dockerfile"],
+            targets=[
+                "nginx",
+                "apache",
+                "caddy",
+                "haproxy",
+                "legacy-gateway",
+                "passive-canary",
+                "openssh",
+                "dns-email",
+                "dockerfile",
+            ],
             posture={"crypto_tooling": {"openssl_hybrid_mlkem_ready": True, "openssh_pqc_ready": True}},
         )
-        self.assertEqual(bundle["fix_count"], 5)
+        self.assertEqual(bundle["fix_count"], 9)
         md = self.fix_mod.render_markdown(bundle)
         self.assertIn("X25519MLKEM768", md)
         self.assertIn("mlkem768x25519-sha256", md)
+        self.assertIn("titanward-canary", md)
         self.assertIn("Instant One-Command Rollback", md)
+
+    def test_offline_kev_lockfile_detection_and_sarif_emission(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pnpm-lock.yaml").write_text(
+                "lockfileVersion: '9.0'\npackages:\n  '@convex-dev/auth@0.0.96':\n    resolution: {integrity: sha512-abc}\n  'vite@7.3.7':\n    resolution: {integrity: sha512-def}\n",
+                encoding="utf-8",
+            )
+            (root / "requirements.txt").write_text("brotli==1.1.0\n", encoding="utf-8")
+            assessment = self.mod.collect_assessment(project_path=root, anonymize=True)
+            kev_hits = assessment["project"]["kev_dependency_findings"]
+            cves = {h["cve"] for h in kev_hits}
+            self.assertIn("CVE-2026-140097", cves)
+            self.assertIn("GHSA-hmvv-g278-4x95", cves)
+            self.assertIn("CVE-2026-111497", cves)
+
+            sarif = self.mod.build_sarif_report(assessment)
+            rule_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}
+            self.assertIn("TW-SCA-KEV-VITE", rule_ids)
+            self.assertIn("TW-SCA-CONVEX-AUTH", rule_ids)
+            self.assertIn("TW-SCA-BROTLI2SHELL", rule_ids)
 
     def test_60kib_payload_budget_enforced(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

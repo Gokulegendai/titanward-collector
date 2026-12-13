@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 TOOL_NAME = "titanward-fix-diffs"
-TOOL_VERSION = "1.0.0"
+TOOL_VERSION = "1.4.0"
 EXIT_SECRET_DETECTED = 42
 MAX_POSTURE_BYTES = 2 * 1024 * 1024  # 2 MiB ceiling on input posture JSON
 
@@ -35,7 +35,17 @@ DOMAIN_RE = re.compile(
 )
 EMAIL_LOCAL_RE = re.compile(r"^[a-zA-Z0-9._%+-]{1,64}$")
 
-SUPPORTED_TARGETS = ("nginx", "caddy", "openssh", "dns-email", "dockerfile")
+SUPPORTED_TARGETS = (
+    "nginx",
+    "apache",
+    "caddy",
+    "haproxy",
+    "legacy-gateway",
+    "passive-canary",
+    "openssh",
+    "dns-email",
+    "dockerfile",
+)
 
 SECRET_GUARD_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
     ("private_key_block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
@@ -259,6 +269,146 @@ def build_dockerfile_fix() -> Dict[str, Any]:
     }
 
 
+def build_apache_fix(domain: str, openssl_pqc_ready: bool) -> Dict[str, Any]:
+    curves = "X25519MLKEM768:X25519:secp384r1" if openssl_pqc_ready else "X25519:secp384r1"
+    conf_path = f"/etc/apache2/conf-available/titanward-tls-{domain}.conf"
+    q_conf = shlex.quote(conf_path)
+    snippet = "\n".join([
+        f"# Titanward Rollback-Safe Apache httpd TLS 1.3 & Header Hardening for {domain}",
+        "SSLProtocol -all +TLSv1.3",
+        f"SSLOpenSSLConfCmd Curves {curves}",
+        "SSLHonorCipherOrder off",
+        "SSLSessionTickets off",
+        "ServerTokens Prod",
+        "ServerSignature Off",
+        'Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains"',
+        'Header always set X-Content-Type-Options "nosniff"',
+        'Header always set X-Frame-Options "DENY"',
+        'Header always set Referrer-Policy "strict-origin-when-cross-origin"',
+    ])
+    return {
+        "id": "FIX-APACHE-TLS-PQC-HEADERS",
+        "target": "apache",
+        "title": f"Apache httpd 2.4.72+ TLS 1.3 + Hybrid PQC & Banner Redaction ({domain})",
+        "nis2_clause": "NIS2 Art. 21(2)(h) State-of-the-art cryptography & Art. 21(2)(e) Patch hygiene",
+        "pqc_note": "Negotiates X25519MLKEM768 when Apache links OpenSSL 3.5+; upgrade httpd >= 2.4.72 for CVE-2026-130807.",
+        "config_file": conf_path,
+        "backup_command": "sudo mkdir -p /var/backups/titanward && sudo cp -a /etc/apache2 /var/backups/titanward/apache2.$(date +%F-%H%M%S)",
+        "config_snippet": snippet,
+        "verify_command": "sudo apachectl configtest",
+        "apply_command": f"sudo a2enmod ssl headers && sudo a2enconf titanward-tls-{domain} && sudo apachectl configtest && sudo systemctl reload apache2",
+        "rollback_command": f"sudo a2disconf titanward-tls-{domain} && sudo rm -f {q_conf} && sudo apachectl configtest && sudo systemctl reload apache2",
+        "operator_safety_notes": [
+            "Verify Apache HTTP Server is >= 2.4.72 (or carries distro backports for CVE-2026-130807 mod_ssl HTTP/2).",
+        ],
+    }
+
+
+def build_haproxy_fix(domain: str, openssl_pqc_ready: bool) -> Dict[str, Any]:
+    curves = "X25519MLKEM768:X25519:secp384r1" if openssl_pqc_ready else "X25519:secp384r1"
+    conf_path = f"/etc/haproxy/conf.d/99-titanward-{domain}.cfg"
+    q_conf = shlex.quote(conf_path)
+    snippet = "\n".join([
+        f"# Titanward Rollback-Safe HAProxy TLS 1.3 & Header Drop-In for {domain}",
+        "global",
+        "    ssl-default-bind-options ssl-min-ver TLSv1.3 no-tls-tickets",
+        f"    ssl-default-bind-curves {curves}",
+        "",
+        "# Inside your HTTPS frontend block:",
+        "    http-response set-header Strict-Transport-Security \"max-age=63072000; includeSubDomains\"",
+        "    http-response set-header X-Content-Type-Options \"nosniff\"",
+        "    http-response set-header X-Frame-Options \"DENY\"",
+        "    http-response del-header Server",
+        "    http-response del-header X-Powered-By",
+    ])
+    return {
+        "id": "FIX-HAPROXY-TLS-PQC-HEADERS",
+        "target": "haproxy",
+        "title": f"HAProxy TLS 1.3 + Hybrid ML-KEM & Header Hardening ({domain})",
+        "nis2_clause": "NIS2 Art. 21(2)(h) State-of-the-art cryptography",
+        "pqc_note": "Negotiates X25519MLKEM768 at the load balancer when compiled against OpenSSL 3.5+.",
+        "config_file": conf_path,
+        "backup_command": "sudo cp -a /etc/haproxy/haproxy.cfg /var/backups/haproxy.cfg.pre-titanward.$(date +%F-%H%M%S)",
+        "config_snippet": snippet,
+        "verify_command": "sudo haproxy -c -f /etc/haproxy/haproxy.cfg",
+        "apply_command": "sudo haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy",
+        "rollback_command": f"sudo rm -f {q_conf} && sudo haproxy -c -f /etc/haproxy/haproxy.cfg && sudo systemctl reload haproxy",
+        "operator_safety_notes": [
+            "Validate merged configuration with `haproxy -c` before reloading active worker processes.",
+        ],
+    }
+
+
+def build_legacy_gateway_fix(domain: str) -> Dict[str, Any]:
+    snippet = "\n".join([
+        f"# Titanward Front-Door Post-Quantum Reverse Proxy for Legacy Origin ({domain})",
+        "# Place on a modern Ubuntu 24.04 / Debian 13 Caddy 2.9+ gateway in front of legacy/EOL origin hosts.",
+        f"{domain} {{",
+        "    tls {",
+        "        protocols tls1.3",
+        "    }",
+        "    header {",
+        '        Strict-Transport-Security "max-age=63072000; includeSubDomains"',
+        '        X-Content-Type-Options "nosniff"',
+        '        X-Frame-Options "DENY"',
+        "        -Server",
+        "        -X-Powered-By",
+        "    }",
+        "    reverse_proxy 10.0.10.25:8080 {",
+        "        header_up X-Forwarded-Proto https",
+        "    }",
+        "}",
+    ])
+    return {
+        "id": "FIX-LEGACY-PQ-FRONT-DOOR-GATEWAY",
+        "target": "legacy-gateway",
+        "title": f"Legacy Front-Door Post-Quantum TLS Gateway ({domain})",
+        "nis2_clause": "NIS2 Art. 21(2)(h) Cryptography & brownfield network segmentation",
+        "pqc_note": "Terminates TLS 1.3 + X25519MLKEM768 in front of legacy Windows Server 2012 R2 / CentOS / appliance origins without touching fragile origin binaries.",
+        "config_file": "/etc/caddy/Caddyfile",
+        "backup_command": "sudo cp -a /etc/caddy/Caddyfile /var/backups/Caddyfile.pre-pq-gw.$(date +%F-%H%M%S)",
+        "config_snippet": snippet,
+        "verify_command": "sudo caddy validate --config /etc/caddy/Caddyfile",
+        "apply_command": "sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy",
+        "rollback_command": "BACKUP=$(ls -t /var/backups/Caddyfile.pre-pq-gw.* | head -n 1) && sudo cp -a \"$BACKUP\" /etc/caddy/Caddyfile && sudo systemctl reload caddy",
+        "operator_safety_notes": [
+            "Restrict the legacy origin firewall so only the front-door gateway private IP can reach port 8080/443.",
+        ],
+    }
+
+
+def build_passive_canary_fix(domain: str) -> Dict[str, Any]:
+    conf_path = f"/etc/nginx/snippets/titanward-passive-canary-{domain}.conf"
+    q_conf = shlex.quote(conf_path)
+    snippet = "\n".join([
+        f"# Titanward Zero-Hack-Back Passive Web Canary Tripwire for {domain}",
+        "# Unpublished decoy URIs never linked in real HTML — only hit by autonomous AI recon bots",
+        "# or automated credential/config harvesters. Purely defensive HTTP 404 + access log marker.",
+        r"location ~* ^/(?:\.?titanward-canary|\.env\.titanward-canary|wp-config\.php\.titanward-canary|aspnet_client/system_web/titanward-canary\.aspx)$ {",
+        "    access_log /var/log/nginx/access.log combined;",
+        '    add_header Cache-Control "no-store" always;',
+        "    return 404;",
+        "}",
+    ])
+    return {
+        "id": "FIX-PASSIVE-WEB-CANARY-TRIPWIRE",
+        "target": "passive-canary",
+        "title": f"Passive Web Canary Kit — 1-Hit AI Scanner Tripwire ({domain})",
+        "nis2_clause": "NIS2 Art. 21(2)(b) Incident detection & automated reconnaissance early warning",
+        "pqc_note": "Strictly passive decoy endpoints (zero active counter-probing or client-side code execution).",
+        "config_file": conf_path,
+        "backup_command": "sudo mkdir -p /var/backups/titanward && sudo cp -a /etc/nginx /var/backups/titanward/nginx.pre-canary.$(date +%F-%H%M%S)",
+        "config_snippet": snippet,
+        "verify_command": "sudo nginx -t",
+        "apply_command": f"sudo nginx -t && sudo systemctl reload nginx  # After adding: include {conf_path}; inside server {{}} block",
+        "rollback_command": f"sudo rm -f {q_conf} && sudo nginx -t && sudo systemctl reload nginx",
+        "operator_safety_notes": [
+            "Never link canary URIs in visible navigation so legitimate users never trigger them.",
+            "Always exempt your own office/VPN/monitoring IPs in your Protected Business Allowlist before enabling automated TTL blocks.",
+        ],
+    }
+
+
 def generate_fix_bundle(
     domain: Optional[str] = None,
     dmarc_email: Optional[str] = None,
@@ -316,10 +466,26 @@ def generate_fix_bundle(
             if not valid_domain:
                 raise ValueError("--domain is required when generating nginx fixes.")
             fixes.append(build_nginx_fix(valid_domain, openssl_pqc_ready))
+        elif t == "apache":
+            if not valid_domain:
+                raise ValueError("--domain is required when generating apache fixes.")
+            fixes.append(build_apache_fix(valid_domain, openssl_pqc_ready))
         elif t == "caddy":
             if not valid_domain:
                 raise ValueError("--domain is required when generating caddy fixes.")
             fixes.append(build_caddy_fix(valid_domain))
+        elif t == "haproxy":
+            if not valid_domain:
+                raise ValueError("--domain is required when generating haproxy fixes.")
+            fixes.append(build_haproxy_fix(valid_domain, openssl_pqc_ready))
+        elif t == "legacy-gateway":
+            if not valid_domain:
+                raise ValueError("--domain is required when generating legacy-gateway fixes.")
+            fixes.append(build_legacy_gateway_fix(valid_domain))
+        elif t == "passive-canary":
+            if not valid_domain:
+                raise ValueError("--domain is required when generating passive-canary fixes.")
+            fixes.append(build_passive_canary_fix(valid_domain))
         elif t == "dns-email":
             if not valid_domain or not valid_email:
                 raise ValueError("--domain is required when generating dns-email fixes.")

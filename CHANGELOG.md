@@ -2,6 +2,13 @@
 
 All notable changes to `titanward-collector` are documented here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-13
+
+### Added
+- Expand `collectors/titanward-fix-diffs.py` from 5 to **9** deterministic rollback-safe targets matching Titanward MCP `1.4.0`: adds `apache` (`FIX-APACHE-TLS-PQC-HEADERS`), `haproxy` (`FIX-HAPROXY-TLS-PQC-HEADERS`), `legacy-gateway` (`FIX-LEGACY-PQ-FRONT-DOOR-GATEWAY`), and `passive-canary` (`FIX-PASSIVE-WEB-CANARY-TRIPWIRE` zero-hack-back AI recon tripwire).
+- Add safe zero-dependency parsers for `pnpm-lock.yaml`, `yarn.lock`, and `Cargo.lock` plus offline active-exploit CISA KEV / OSV evaluation (`kev_dependency_findings` + SARIF 2.1.0 `TW-SCA-*` rules) in `collectors/titanward-assess-modern.py`.
+- Document Titanward public MCP surface `1.4.0` (`10` stateless read-only tools including `get_threat_brief` and `discover_ct_shadow_subdomains`).
+
 ## [1.0.1] - 2026-12-09
 
 ### Security & Hardening

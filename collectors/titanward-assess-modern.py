@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 COLLECTOR_NAME = "titanward-assess-modern"
-COLLECTOR_VERSION = "1.0.0"
+COLLECTOR_VERSION = "1.4.0"
 SCHEMA_ID = "titanward.assessment.v1"
 MAX_PAYLOAD_BYTES = 61440  # 60 KiB limit matching Titanward stateless API / MCP
 EXIT_SECRET_DETECTED = 42
@@ -94,16 +94,32 @@ ALLOWED_ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template
 ALLOWED_MANIFEST_NAMES = frozenset({
     "package.json",
     "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
     "requirements.txt",
     "pyproject.toml",
     "go.mod",
     "Cargo.toml",
+    "Cargo.lock",
     "composer.json",
     "Dockerfile",
     ".env.example",
     ".env.sample",
     ".env.template",
 })
+
+# High-impact Dec 2026 CISA KEV & OSV active-exploit advisories evaluated 100% offline:
+# (package_lower, introduced_inclusive, fixed_exclusive, cve, rule_id, summary)
+OFFLINE_HIGH_IMPACT_ADVISORIES: Tuple[Tuple[str, Tuple[int, ...], Tuple[int, ...], str, str, str], ...] = (
+    ("vite", (7, 0, 0), (7, 3, 8), "CVE-2026-140097", "TW-SCA-KEV-VITE", "Vite dev server arbitrary file read & RCE (CISA KEV; upgrade >= 7.3.8 / 8.3.7)."),
+    ("vite", (6, 0, 0), (6, 4, 6), "CVE-2026-140097", "TW-SCA-KEV-VITE", "Vite dev server arbitrary file read & RCE (CISA KEV; upgrade >= 6.4.6)."),
+    ("next", (15, 0, 0), (15, 2, 3), "CVE-2025-55182", "TW-SCA-KEV-NEXT", "Next.js / React Server Components RCE & auth bypass (upgrade >= 15.2.3)."),
+    ("react-server-dom-webpack", (19, 0, 0), (19, 1, 2), "CVE-2025-55182", "TW-SCA-KEV-RSC", "React2Shell Flight deserialization RCE (CISA KEV; upgrade >= 19.1.2)."),
+    ("@convex-dev/auth", (0, 0, 1), (0, 0, 97), "GHSA-hmvv-g278-4x95", "TW-SCA-CONVEX-AUTH", "@convex-dev/auth OAuth PKCE/state account-takeover bypass (upgrade >= 0.0.97)."),
+    ("@microsoft/teams.apps", (2, 0, 0), (2, 2, 2), "CVE-2026-139933", "TW-SCA-TEAMS-SDK", "Microsoft Teams SDK JWT validation bypass (upgrade >= 2.2.2)."),
+    ("brotli", (1, 0, 0), (1, 2, 1), "CVE-2026-111497", "TW-SCA-BROTLI2SHELL", "Brotli decompression integer overflow RCE (upgrade >= 1.2.1)."),
+    ("k8s.io/kubernetes", (1, 32, 0), (1, 32, 3), "CVE-2026-124275", "TW-SCA-K8S-DEC2026", "Kubernetes Dec 2026 cluster control-plane vulnerability (upgrade >= 1.32.3)."),
+)
 
 # Explicit allowlist of non-secret SSH daemon directives
 ALLOWED_SSHD_DIRECTIVES = frozenset({
@@ -610,6 +626,104 @@ def parse_toml_deps(text: str, is_cargo: bool) -> Tuple[List[str], List[str]]:
     return pkgs, crypto_pkgs
 
 
+def parse_cargo_lock(text: str) -> Tuple[List[str], List[str]]:
+    pkgs: List[str] = []
+    crypto_pkgs: List[str] = []
+    cur_name: Optional[str] = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "[[package]]":
+            cur_name = None
+        elif line.startswith('name = "') and line.endswith('"'):
+            cur_name = line[8:-1]
+        elif cur_name and line.startswith('version = "') and line.endswith('"'):
+            ver = line[10:-1][:32]
+            entry = f"{cur_name}@{ver}"
+            pkgs.append(entry)
+            if CRYPTO_PKG_RE.search(cur_name):
+                crypto_pkgs.append(entry)
+            cur_name = None
+    return pkgs, crypto_pkgs
+
+
+def parse_pnpm_or_yarn_lock(text: str, is_pnpm: bool) -> Tuple[List[str], List[str]]:
+    pkgs: List[str] = []
+    crypto_pkgs: List[str] = []
+    if is_pnpm:
+        pnpm_re = re.compile(r"^\s{2,4}['\"]?(@?[a-zA-Z0-9._/-]+)@(\d+\.\d+\.\d+[^'\":(\s]*)")
+        for raw in text.splitlines():
+            m = pnpm_re.match(raw)
+            if m:
+                name, ver = m.group(1), m.group(2)[:32]
+                entry = f"{name}@{ver}"
+                pkgs.append(entry)
+                if CRYPTO_PKG_RE.search(name):
+                    crypto_pkgs.append(entry)
+    else:
+        hdr_re = re.compile(r'^"?(@?[a-zA-Z0-9._/-]+)@[^":\n]+')
+        ver_re = re.compile(r'^\s+version\s+"?(\d+\.\d+\.\d+[^"\s]*)')
+        cur_pkg: Optional[str] = None
+        for raw in text.splitlines():
+            if not raw.startswith(" ") and raw.endswith(":"):
+                hm = hdr_re.match(raw)
+                cur_pkg = hm.group(1) if hm else None
+            elif cur_pkg:
+                vm = ver_re.match(raw)
+                if vm:
+                    entry = f"{cur_pkg}@{vm.group(1)[:32]}"
+                    pkgs.append(entry)
+                    if CRYPTO_PKG_RE.search(cur_pkg):
+                        crypto_pkgs.append(entry)
+                    cur_pkg = None
+    return pkgs, crypto_pkgs
+
+
+def _semver_tuple(raw_ver: str) -> Optional[Tuple[int, ...]]:
+    cleaned = raw_ver.strip().lstrip("^~=vV<>! ")
+    base = re.split(r"[-+;,\s]", cleaned, maxsplit=1)[0]
+    if not re.match(r"^\d+\.\d+(?:\.\d+)?$", base):
+        return None
+    parts = [int(x) for x in base.split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def evaluate_offline_kev_deps(dep_entries: Sequence[str]) -> List[Dict[str, str]]:
+    hits: List[Dict[str, str]] = []
+    seen = set()
+    for entry in dep_entries:
+        name = ""
+        ver = ""
+        if "==" in entry:
+            name, ver = entry.split("==", 1)
+        elif "@" in entry:
+            idx = entry.rfind("@")
+            if idx > 0:
+                name, ver = entry[:idx], entry[idx + 1:]
+        if not name or not ver:
+            continue
+        vt = _semver_tuple(ver)
+        if vt is None:
+            continue
+        lname = name.strip().lower()
+        for pkg_name, intro, fixed, cve, rule_id, summary in OFFLINE_HIGH_IMPACT_ADVISORIES:
+            if lname == pkg_name and intro <= vt < fixed:
+                key = (rule_id, lname, ver)
+                if key in seen:
+                    continue
+                seen.add(key)
+                hits.append({
+                    "rule_id": rule_id,
+                    "cve": cve,
+                    "package": name.strip(),
+                    "installed_version": ver.strip(),
+                    "fixed_version": ".".join(str(x) for x in fixed),
+                    "summary": summary,
+                })
+    return hits
+
+
 def parse_dockerfile_safe(text: str) -> Dict[str, Any]:
     """Extract ONLY base FROM images and USER directives (never ENV/ARG/RUN values)."""
     base_images: List[str] = []
@@ -745,12 +859,24 @@ def collect_project_manifests(
                     p, c = parse_package_lock_json(text)
                     all_deps.extend(p)
                     crypto_deps.extend(c)
+                elif fname == "pnpm-lock.yaml":
+                    p, c = parse_pnpm_or_yarn_lock(text, is_pnpm=True)
+                    all_deps.extend(p)
+                    crypto_deps.extend(c)
+                elif fname == "yarn.lock":
+                    p, c = parse_pnpm_or_yarn_lock(text, is_pnpm=False)
+                    all_deps.extend(p)
+                    crypto_deps.extend(c)
                 elif fname == "composer.json":
                     p, c = parse_composer_json(text)
                     all_deps.extend(p)
                     crypto_deps.extend(c)
                 elif fname == "Cargo.toml":
                     p, c = parse_toml_deps(text, is_cargo=True)
+                    all_deps.extend(p)
+                    crypto_deps.extend(c)
+                elif fname == "Cargo.lock":
+                    p, c = parse_cargo_lock(text)
                     all_deps.extend(p)
                     crypto_deps.extend(c)
                 elif fname == "pyproject.toml":
@@ -792,6 +918,7 @@ def collect_project_manifests(
     result["dependency_count"] = len(unique_deps)
     result["crypto_dependencies"] = unique_crypto[:60]
     result["dependencies_sample"] = unique_deps[:120]
+    result["kev_dependency_findings"] = evaluate_offline_kev_deps(unique_deps)[:30]
     result["env_template_key_names"] = sorted(set(result["env_template_key_names"]))[:60]
     result["crypto_code_findings"] = code_findings
     result["crypto_code_files_scanned"] = code_files_scanned
@@ -1004,6 +1131,17 @@ def build_sarif_report(assessment: Dict[str, Any]) -> Dict[str, Any]:
         rid = "TW-OS-EOL"
         msg = f"Operating system {os_info.get('distro_id')}:{os_info.get('distro_version')} has reached EOL ({os_info.get('eol_date')})."
         add_rule(rid, msg, "error")
+        results.append({
+            "ruleId": rid,
+            "level": "error",
+            "message": {"text": msg},
+        })
+
+    # 5. Offline high-impact CISA KEV / OSV dependency findings
+    for hit in proj.get("kev_dependency_findings", []):
+        rid = str(hit["rule_id"])
+        msg = f"{hit['package']}@{hit['installed_version']} ({hit['cve']}): {hit['summary']}"
+        add_rule(rid, str(hit["summary"]), "error")
         results.append({
             "ruleId": rid,
             "level": "error",

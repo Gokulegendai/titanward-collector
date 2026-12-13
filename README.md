@@ -15,7 +15,7 @@ Offline, unprivileged, read-only posture & post-quantum cryptography (PQC) toolk
 
 Security engineers shouldn't have to install closed-source root agents or upload cloud keys just to get a baseline posture inventory or a Cryptographic Bill of Materials (CBOM).
 
-`titanward-collector` runs **100% locally and offline**, inspects only non-secret OS, OpenSSL/OpenSSH PQC capabilities, allowlisted `sshd_config` directives, and allowlisted dependency manifests (`package.json`, `package-lock.json`, `requirements.txt`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `composer.json`, `Dockerfile` `FROM`/`USER`, and `.env.example` variable names only), and outputs deterministic JSON (`<= 60 KiB`) or a local **CycloneDX 1.6 CBOM**.
+`titanward-collector` runs **100% locally and offline**, inspects only non-secret OS, OpenSSL/OpenSSH PQC capabilities, allowlisted `sshd_config` directives, and allowlisted dependency manifests (`package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `requirements.txt`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `Cargo.lock`, `composer.json`, `Dockerfile` `FROM`/`USER`, and `.env.example` variable names only), flags high-impact active CISA KEV / OSV vulnerabilities locally, and outputs deterministic JSON (`<= 60 KiB`), SARIF 2.1.0, or a local **CycloneDX 1.6 CBOM**.
 
 ---
 
@@ -33,8 +33,8 @@ python3 tests/test_collector.py
 
 | Script / File | Runtime | Use Case |
 | :--- | :--- | :--- |
-| `collectors/titanward-assess-modern.py` | Python 3.8+ (stdlib only) | Modern Linux, macOS, containers, CI runners, `--project`, `--scan-code`, `--emit-cbom` (CycloneDX 1.6), and `--emit-sarif` (SARIF 2.1.0). |
-| `collectors/titanward-fix-diffs.py` | Python 3.8+ (stdlib only) | Deterministic rollback-safe Nginx, Caddy, OpenSSH, DNS/DMARC/MTA-STS, and Dockerfile hardening & PQC config diffs. |
+| `collectors/titanward-assess-modern.py` | Python 3.8+ (stdlib only) | Modern Linux, macOS, containers, CI runners, `--project`, `--scan-code`, offline CISA KEV lockfile checks, `--emit-cbom` (CycloneDX 1.6), and `--emit-sarif` (SARIF 2.1.0). |
+| `collectors/titanward-fix-diffs.py` | Python 3.8+ (stdlib only) | Deterministic 9-target rollback-safe Nginx, Apache httpd, Caddy, HAProxy, Legacy PQ Front-Door Gateway, Passive Web Canary, OpenSSH, DNS/DMARC/MTA-STS, and Dockerfile hardening & PQC config diffs. |
 | `collectors/titanward-assess-legacy.sh` | Pure POSIX `/bin/sh` | Minimal, BusyBox/Alpine, BSD, and End-of-Life (EOL) UNIX/Linux servers without Python 3. |
 | `action.yml` | GitHub Actions Composite | Offline PR security gate generating SARIF 2.1.0 + CycloneDX 1.6 CBOM with zero network calls. |
 
@@ -58,19 +58,19 @@ python3 collectors/titanward-assess-modern.py --project . --scan-code --anonymiz
 python3 collectors/titanward-assess-modern.py --project . --scan-code --anonymize --emit-sarif -o results.sarif
 ```
 
-### 3. Generate Rollback-Safe Infra & PQC Fix Diffs
+### 3. Generate Rollback-Safe Infra, Passive Canary & PQC Fix Diffs (9 Targets)
 ```sh
 python3 collectors/titanward-fix-diffs.py \
   --posture posture.json \
   --domain example.eu \
-  --targets nginx,openssh,dns-email,dockerfile \
+  --targets nginx,passive-canary,openssh,dns-email,dockerfile \
   --format markdown \
   -o hardening-diffs.md
 ```
 
 ### 4. GitHub Action PR Gate (Zero Network Calls)
 ```yaml
-- uses: Gokulegendai/titanward-collector@v1.0.0
+- uses: Gokulegendai/titanward-collector@v1.4.0
   with:
     project_path: "."
     profile: "EU-Hybrid"
@@ -96,11 +96,11 @@ curl -sS -X POST https://titanward.eu/api/v1/assess-preview \
   -d "$(python3 -c 'import json; print(json.dumps({"documents":[{"name":"posture.json","content":open("posture.json",encoding="utf-8").read()}]}))')"
 ```
 
-### Via Model Context Protocol (MCP) in Claude Code / AI Agents
+### Via Model Context Protocol (MCP) in Claude Code / AI Agents (`10` Read-Only Tools at Surface `1.4.0`)
 ```sh
 claude mcp add --transport http titanward https://titanward.eu/api/mcp
 ```
-Then ask your assistant to run `evaluate_posture_preview` on your inspected `posture.json`.
+Then ask your assistant to run `evaluate_posture_preview`, `get_threat_brief`, `generate_safe_remediation_diffs`, or `discover_ct_shadow_subdomains`.
 
 ---
 
